@@ -107,29 +107,16 @@ main {
   border: 1px solid var(--line);
   border-radius: 18px;
   overflow: hidden;
-  min-height: 540px;
+  min-height: 560px;
   box-shadow: var(--shadow);
 }
-#map { height: calc(100vh - 230px); min-height: 540px; width: 100%; }
-.map-note {
-  position: absolute;
-  z-index: 500;
-  left: 12px;
-  bottom: 12px;
-  background: rgba(255, 254, 250, 0.94);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 8px 11px;
-  font-size: 11.5px;
-  color: var(--muted);
-  max-width: 290px;
-  backdrop-filter: blur(8px);
-}
+#map { height: calc(100vh - 230px); min-height: 560px; width: 100%; }
+
 .map-actions {
   position: absolute;
   z-index: 500;
-  right: 12px;
-  top: 12px;
+  left: 54px;
+  top: 10px;
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
@@ -144,7 +131,7 @@ button.action {
   font: inherit;
   font-size: 12px;
   font-weight: 600;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.08);
 }
 button.action:hover { border-color: var(--green); }
 button.action.primary {
@@ -161,6 +148,39 @@ button.action.danger {
   color: var(--red);
   border-color: #e6c5c2;
   background: var(--red-soft);
+}
+
+/* Custom Leaflet HUD Control */
+.hud-control {
+  background: rgba(255, 254, 250, 0.92);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 9px 12px;
+  font-size: 11.5px;
+  color: var(--ink);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 14px rgba(0,0,0,0.08);
+  max-width: 260px;
+  line-height: 1.4;
+}
+.hud-control b { color: var(--green); }
+.legend-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 5px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.legend-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.swatch-line {
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+  display: inline-block;
 }
 
 .panel {
@@ -505,7 +525,7 @@ button.action.danger {
   <div>
     <div class="eyebrow">Travel Journal, GPS &amp; Budget Planner</div>
     <h1>North American Summer</h1>
-    <div class="sub">Track live GPS, kilometers traveled, daily costs, and journal highlights—saved locally on your device.</div>
+    <div class="sub">Switch map layers, follow directional flight arcs &amp; rail legs, track live GPS with accuracy halo, and log journal highlights locally.</div>
   </div>
   <div class="header-controls">
     <div class="currency-toggle" role="group" aria-label="Display currency">
@@ -522,10 +542,9 @@ button.action.danger {
       <div id="map" aria-label="Interactive map of the proposed trip"></div>
       <div class="map-actions">
         <button class="action" onclick="fitRoute()">Fit route</button>
+        <button class="action" onclick="document.getElementById('geojsonFile').click()">+ GeoJSON</button>
+        <input id="geojsonFile" type="file" accept=".geojson,.json" style="display:none" onchange="importGeoJSON(event)">
         <button class="action" onclick="exportBackup()">Export JSON</button>
-      </div>
-      <div class="map-note" id="mapNote">
-        <b>Tip:</b> Hover stops for stay info. Click any bubble or dashed line to edit costs, journal entries, and highlights.
       </div>
     </section>
 
@@ -592,8 +611,9 @@ button.action.danger {
 </main>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet-polylinedecorator@1.6.0/dist/leaflet.polylineDecorator.js"></script>
 <script>
-const STORAGE_KEY = 'na_summer_trip_v4';
+const STORAGE_KEY = 'na_summer_trip_v5';
 
 const DEFAULT_STATE = {
   currency: 'CAD',
@@ -628,6 +648,7 @@ let pickingCoords = false;
 let gpsWatchId = null;
 let userCoords = null;
 let gpsMarker = null;
+let gpsAccuracyCircle = null;
 
 function loadState() {
   try {
@@ -653,6 +674,30 @@ function haversineKm(c1, c2) {
   const dLon = (c2[1] - c1[1]) * Math.PI / 180;
   const a = Math.sin(dLat/2)**2 + Math.cos(c1[0]*Math.PI/180) * Math.cos(c2[0]*Math.PI/180) * Math.sin(dLon/2)**2;
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+// Compute smooth curved arc points for Flight legs
+function curvedArc(c1, c2, steps = 28) {
+  const lat1 = c1[0], lng1 = c1[1];
+  const lat2 = c2[0], lng2 = c2[1];
+  const dLat = lat2 - lat1;
+  const dLng = lng2 - lng1;
+  const dist = Math.hypot(dLat, dLng);
+  const midLat = (lat1 + lat2) / 2;
+  const midLng = (lng1 + lng2) / 2;
+  // Perpendicular offset for gentle arc
+  const offset = dist * 0.16;
+  const ctrlLat = midLat + (-dLng / (dist || 1)) * offset;
+  const ctrlLng = midLng + (dLat / (dist || 1)) * offset;
+
+  const pts = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const lat = (1 - t) * (1 - t) * lat1 + 2 * (1 - t) * t * ctrlLat + t * t * lat2;
+    const lng = (1 - t) * (1 - t) * lng1 + 2 * (1 - t) * t * ctrlLng + t * t * lng2;
+    pts.push([lat, lng]);
+  }
+  return pts;
 }
 
 function toDisplay(cadVal) {
@@ -692,6 +737,7 @@ function toggleGPS() {
     navigator.geolocation.clearWatch(gpsWatchId);
     gpsWatchId = null;
     if (gpsMarker) { map.removeLayer(gpsMarker); gpsMarker = null; }
+    if (gpsAccuracyCircle) { map.removeLayer(gpsAccuracyCircle); gpsAccuracyCircle = null; }
     userCoords = null;
     btn.textContent = '📍 GPS Off';
     btn.classList.remove('gps-on');
@@ -706,14 +752,17 @@ function toggleGPS() {
   gpsWatchId = navigator.geolocation.watchPosition(
     (pos) => {
       userCoords = [pos.coords.latitude, pos.coords.longitude];
+      const acc = pos.coords.accuracy || 50;
       btn.textContent = '📍 GPS On';
       btn.classList.add('gps-on');
       if (!gpsMarker) {
         const icon = L.divIcon({ className: '', html: '<div class="gps-pulse"></div>', iconSize: [16, 16], iconAnchor: [8, 8] });
-        gpsMarker = L.marker(userCoords, { icon, zIndexOffset: 1000 }).addTo(map).bindTooltip('You are here');
+        gpsMarker = L.marker(userCoords, { icon, zIndexOffset: 1000 }).addTo(map).bindTooltip(`You are here (±${Math.round(acc)}m)`);
+        gpsAccuracyCircle = L.circle(userCoords, { radius: acc, color: '#2563eb', fillColor: '#2563eb', fillOpacity: 0.12, weight: 1 }).addTo(map);
         map.flyTo(userCoords, 6, { duration: 0.8 });
       } else {
-        gpsMarker.setLatLng(userCoords);
+        gpsMarker.setLatLng(userCoords).setTooltipContent(`You are here (±${Math.round(acc)}m)`);
+        gpsAccuracyCircle.setLatLng(userCoords).setRadius(acc);
       }
       renderDetail();
     },
@@ -737,12 +786,88 @@ function exportBackup() {
   URL.revokeObjectURL(url);
 }
 
-// Map setup
-const map = L.map('map', { scrollWheelZoom: false }).setView([42, -96], 4);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  maxZoom: 18,
+// Map setup with fractional zoomSnap and Base Layers
+const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19,
   attribution: '&copy; OpenStreetMap contributors'
-}).addTo(map);
+});
+const topoLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+  maxZoom: 17,
+  attribution: '&copy; OpenStreetMap, SRTM | OpenTopoMap'
+});
+const satLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+  maxZoom: 18,
+  attribution: 'Tiles &copy; Esri'
+});
+
+const map = L.map('map', {
+  scrollWheelZoom: false,
+  zoomSnap: 0.5,
+  zoomDelta: 0.5,
+  layers: [osmLayer]
+}).setView([42, -96], 4);
+
+const upcomingGroup = L.layerGroup().addTo(map);
+const visitedGroup = L.layerGroup().addTo(map);
+const legsGroup = L.layerGroup().addTo(map);
+const geojsonGroup = L.layerGroup().addTo(map);
+
+L.control.layers(
+  { "Street (OSM)": osmLayer, "Topo / Terrain": topoLayer, "Satellite": satLayer },
+  { "Upcoming Stops": upcomingGroup, "Visited Stops": visitedGroup, "Travel Legs": legsGroup, "Imported GeoJSON": geojsonGroup },
+  { position: 'topright' }
+).addTo(map);
+
+L.control.scale({ metric: true, imperial: true, position: 'bottomright' }).addTo(map);
+
+// Custom HUD Control
+const hudControl = L.control({ position: 'bottomleft' });
+hudControl.onAdd = function() {
+  this._div = L.DomUtil.create('div', 'hud-control');
+  return this._div;
+};
+hudControl.addTo(map);
+
+function updateHud() {
+  if (!hudControl._div) return;
+  if (pickingCoords) {
+    hudControl._div.innerHTML = '<b>Click anywhere on the map</b> to place your new stop.';
+    return;
+  }
+  const nextStop = state.stops.find(s => !s.visited) || state.stops[state.stops.length - 1];
+  hudControl._div.innerHTML = `
+    <div><b>Next Stop:</b> ${nextStop ? nextStop.name : 'Complete!'}</div>
+    <div class="legend-row">
+      <span class="legend-swatch"><span class="swatch-line" style="background:#d47b4d"></span>Flight</span>
+      <span class="legend-swatch"><span class="swatch-line" style="background:#2a5f4d"></span>Train</span>
+      <span class="legend-swatch"><span class="swatch-line" style="background:#4c7488"></span>Bus</span>
+    </div>
+  `;
+}
+
+function importGeoJSON(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    try {
+      const data = JSON.parse(e.target.result);
+      geojsonGroup.clearLayers();
+      const layer = L.geoJSON(data, {
+        style: { color: '#8b5cf6', weight: 3, opacity: 0.8 },
+        onEachFeature: (feat, l) => {
+          if (feat.properties && (feat.properties.name || feat.properties.title)) {
+            l.bindTooltip(feat.properties.name || feat.properties.title);
+          }
+        }
+      }).addTo(geojsonGroup);
+      if (layer.getBounds().isValid()) map.fitBounds(layer.getBounds().pad(0.1));
+    } catch (err) {
+      alert('Invalid GeoJSON file.');
+    }
+  };
+  reader.readAsText(file);
+}
 
 map.on('click', (e) => {
   if (!pickingCoords) return;
@@ -754,17 +879,15 @@ map.on('click', (e) => {
   }
   pickingCoords = false;
   map.getContainer().style.cursor = '';
-  document.getElementById('mapNote').innerHTML = '<b>Tip:</b> Hover stops for stay info. Click any bubble or dashed line to edit costs, journal entries, and highlights.';
+  updateHud();
 });
 
-let markers = [];
-let polylines = [];
-
 function renderMap() {
-  markers.forEach(m => map.removeLayer(m));
-  polylines.forEach(p => map.removeLayer(p));
-  markers = [];
-  polylines = [];
+  upcomingGroup.clearLayers();
+  visitedGroup.clearLayers();
+  legsGroup.clearLayers();
+
+  const modeColors = { Flight: '#d47b4d', Train: '#2a5f4d', Bus: '#4c7488' };
 
   state.legs.forEach((leg, idx) => {
     const s1 = state.stops[idx];
@@ -772,15 +895,31 @@ function renderMap() {
     if (!s1 || !s2) return;
     const isSelected = state.selected.type === 'leg' && state.selected.id === idx;
     const km = Math.round(haversineKm(s1.coords, s2.coords));
-    const line = L.polyline([s1.coords, s2.coords], {
-      color: isSelected ? '#d47b4d' : '#4c7488',
-      weight: isSelected ? 5 : 3.5,
-      opacity: isSelected ? 0.95 : 0.75,
-      dashArray: isSelected ? null : '7 8'
-    }).addTo(map);
-    line.bindTooltip(`<b>${s1.name} → ${s2.name}</b><br>${leg.mode} · ${km.toLocaleString()} km · ${leg.travelHours}h · Est ${fmtMoney(leg.estCost)}`, { sticky: true });
-    line.on('click', () => selectItem('leg', idx));
-    polylines.push(line);
+    const pts = leg.mode === 'Flight' ? curvedArc(s1.coords, s2.coords) : [s1.coords, s2.coords];
+    const color = isSelected ? '#17211e' : (modeColors[leg.mode] || '#4c7488');
+
+    const line = L.polyline(pts, {
+      color,
+      weight: isSelected ? 4.5 : 3,
+      opacity: isSelected ? 1 : 0.85,
+      dashArray: leg.mode === 'Bus' ? '4 7' : (leg.mode === 'Train' ? '8 6' : null)
+    }).addTo(legsGroup);
+
+    // Directional arrows via PolylineDecorator
+    if (typeof L.polylineDecorator === 'function') {
+      L.polylineDecorator(line, {
+        patterns: [{
+          offset: '50%',
+          repeat: 0,
+          symbol: L.Symbol.arrowHead({ pixelSize: 10, polygon: false, pathOptions: { stroke: true, color, weight: 2.5 } })
+        }]
+      }).addTo(legsGroup);
+    }
+
+    // Wide invisible hit-target polyline for easy mobile tapping
+    const hitLine = L.polyline(pts, { color: '#000', weight: 18, opacity: 0 }).addTo(legsGroup);
+    hitLine.bindTooltip(`<b>${s1.name} → ${s2.name}</b><br>${leg.mode} · ${km.toLocaleString()} km · ${leg.travelHours}h · Est ${fmtMoney(leg.estCost)}`, { sticky: true });
+    hitLine.on('click', () => selectItem('leg', idx));
   });
 
   state.stops.forEach((s, idx) => {
@@ -795,12 +934,14 @@ function renderMap() {
       iconSize: [30, 30],
       iconAnchor: [15, 15]
     });
-    const m = L.marker(s.coords, { icon }).addTo(map);
+    const targetGroup = s.visited ? visitedGroup : upcomingGroup;
+    const m = L.marker(s.coords, { icon }).addTo(targetGroup);
     const stayLabel = s.days > 0 ? `${s.days} day${s.days === 1 ? '' : 's'} · ${s.stay}` : s.stay;
     m.bindTooltip(`<b>${s.name}</b><br>${stayLabel}${s.visited ? ' · Visited' : ''}`, { direction: 'top', offset: [0, -14] });
     m.on('click', () => selectItem('stop', idx));
-    markers.push(m);
   });
+
+  updateHud();
 }
 
 function fitRoute() {
@@ -825,7 +966,7 @@ function openAddStop() {
 function startPickCoords() {
   pickingCoords = true;
   map.getContainer().style.cursor = 'crosshair';
-  document.getElementById('mapNote').innerHTML = '<b>Click anywhere on the map</b> to set the coordinates for your new stop.';
+  updateHud();
 }
 
 function addNewStop() {
